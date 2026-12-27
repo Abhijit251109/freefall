@@ -40,6 +40,12 @@ answer is refused). The consent flow lives in the shared core, so it enables
 Drive on Linux as well as Windows, not only where it was first wired up;
 treat first real-desktop runs on either OS as a trial.
 
+During a Background task the clients normally capture about once a second.
+After a successful click, keystroke or accessibility action they check for
+the result after about 250 ms. For actions in quick succession, they allow
+about 500 ms for the last change to appear while continuing to listen for
+commands and stops.
+
 ## Linux client
 
 ```
@@ -47,6 +53,10 @@ freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--
                [--max-width N]
 freefall-linux stop     stop the running client (see "Stop on any desktop")
 ```
+
+The Linux and Windows clients take `--text` and `--private` once per run; given
+twice, the run stops with an error instead of dropping the first one. For
+several tasks, put them in one `--text` as a numbered list, one task per line.
 
 Screenshots are scaled down by a whole factor to at most 1920 px wide.
 `--max-width N` (320 to 7680) sets another cap. A vision model on this

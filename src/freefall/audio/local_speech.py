@@ -17,7 +17,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.metadata
+import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -271,6 +273,22 @@ def installed(spec: str) -> bool:
     return True
 
 
+def ca_problem() -> str | None:
+    """httpx loads SSL_CERT_FILE, or else SSL_CERT_DIR, when it builds a
+    client, so a path that is not there fails every download. One line that
+    names the variable and the path, or None."""
+    for var, exists in (("SSL_CERT_FILE", os.path.isfile), ("SSL_CERT_DIR", os.path.isdir)):
+        path = os.environ.get(var)
+        if path:
+            if exists(path):
+                return None
+            return (
+                f"{var} names {path}, which does not exist. "
+                f"Point {var} at your CA certificates or unset it, then try again."
+            )
+    return None
+
+
 def install(
     spec: str,
     progress: Callable[[float], None] = lambda _: None,
@@ -290,7 +308,30 @@ def install(
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
     total = sum(size for _, size, _ in model.files.values())
     done = 0
-    client = http or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
+    client = http
+
+    def connect() -> httpx.Client:
+        # Built only when a file needs a download: an install from local
+        # copies never reads the CA settings or touches the network.
+        nonlocal client
+        if client is None:
+            if why := ca_problem():
+                raise LocalSpeechError(why)
+            try:
+                client = httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
+            except OSError as exc:  # ssl.SSLError too: a CA file it cannot read
+                raise LocalSpeechError(
+                    f"Cannot load the CA certificates for the download ({type(exc).__name__}). "
+                    "Check SSL_CERT_FILE and SSL_CERT_DIR, then try again."
+                ) from exc
+            except (ValueError, ImportError, httpx.InvalidURL) as exc:  # proxy settings, SOCKS without socksio
+                raise LocalSpeechError(
+                    f"Cannot start the download ({type(exc).__name__}). Check your proxy settings, then try again."
+                ) from exc
+        return client
+
+    if copies is not None:
+        copies = tuple(copies)  # read for every file, so a one-shot iterator must not run out
     try:
         for name, (remote, size, sha) in model.files.items():
             target = folder / name
@@ -327,7 +368,7 @@ def install(
             try:
                 ok = any(p.is_file() and p.stat().st_size == size and save(read(p)) for p in sources)
                 for revision in () if ok else revisions:
-                    with client.stream(
+                    with connect().stream(
                         "GET", f"https://huggingface.co/{model.repo}/resolve/{revision}/{remote}"
                     ) as resp:
                         if resp.status_code == 404:
@@ -351,7 +392,7 @@ def install(
     except OSError as exc:
         raise LocalSpeechError(f"Cannot save the speech model: {exc.strerror or exc}") from exc
     finally:
-        if http is None:
+        if http is None and client is not None:
             client.close()
     return folder
 
@@ -397,6 +438,13 @@ class Model:
         opts.log_severity_level = 3
         self.np, self.spec = np, spec
         self.options = {"language": language(m.languages)} if m.languages else {}
+        # The codes a per-utterance language hint may name. Whisper exports
+        # carry one <|xx|> token per language they know (Turbo adds <|yue|>);
+        # onnx-asr refuses a code without one, so any other hint detects.
+        self.hint_languages = set(m.languages)
+        if m.kind == "whisper":
+            tokens = json.loads((model_dir(spec) / "added_tokens.json").read_text(encoding="utf-8"))
+            self.hint_languages = {t[2:-2] for t in tokens if re.fullmatch(r"<\|[a-z]{2,3}\|>", t)}
         self.asr = onnx_asr.load_model(
             m.kind, str(model_dir(spec)), quantization=m.variant, sess_options=opts, providers=["CPUExecutionProvider"]
         )
@@ -410,7 +458,7 @@ class Model:
         if len(wave) < RATE // 10:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
-        options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
+        options = {"language": language_hint} if language_hint in self.hint_languages else self.options
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
 
 
