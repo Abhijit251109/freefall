@@ -106,7 +106,6 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-
 /// The exact word a real Drive run must type before the first frame.
 pub const DRIVE_CONFIRMATION: &str = "DRIVE";
 
@@ -141,7 +140,7 @@ fn startup_private_display(
 const REPEATED_TEXT: &str = "--text was given more than once: this client takes one --text per run \
      (for several tasks, put them in one --text as a numbered list, one task per line)";
 
-pub const USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--show-password-managers]
+pub const USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--yes] [--live] [--show-password-managers]
 Without --text, check the brain connection and exit. The default mode is dry-run.
 --fake uses a simulated desktop. It does not select an offline model.";
 
@@ -328,9 +327,12 @@ pub fn run_with_output(
             output("drive: fake input recorder, nothing on this machine is touched".into());
         } else {
             let answer = hooks.drive_ask.as_mut().and_then(|ask| {
-                ask("Drive mode will move your real mouse and type on your real keyboard. \
+                ask(
+                    "Drive mode will move your real mouse and type on your real keyboard. \
                      Esc twice stops everything; your own input takes over. \
-                     Type DRIVE and press Enter to allow it for this run: ", &mut || {)
+                     Type DRIVE and press Enter to allow it for this run: ",
+                    &mut || {},
+                )
             });
             if !drive_confirmed(answer.as_deref()) {
                 return Err("drive mode not confirmed: type DRIVE to allow real mouse and keyboard input".into());
@@ -1495,7 +1497,7 @@ mod tests {
         let log = asked.clone();
         let drive_ask = answer.map(|answer| {
             let answer = answer.map(String::from);
-            Box::new(move |q: &str, _| {
+            Box::new(move |q: &str, _: &mut dyn FnMut()| {
                 log.borrow_mut().push(q.to_string());
                 answer.clone()
             }) as consent::Ask
